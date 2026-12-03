@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Check, ImagePlus, Link2, Palette, Plus, Upload, X } from 'lucide-react';
-import { PHOTO_PRESETS, VECTOR_PRESETS } from '../data/defaultPortalData';
+import {
+  LEGACY_THUMBNAIL_UPGRADE_MAP,
+  PHOTO_PRESETS,
+  VECTOR_PRESETS,
+} from '../data/defaultPortalData';
 import { CategoryIconKey, CategoryItem, PortalApp } from '../types/portal';
 import { fileToCompressedBase64, isValidHttpUrl } from '../utils/storage';
 import { AppThumbnail } from './AppThumbnail';
@@ -60,21 +64,23 @@ export function AppFormModal({
         : (categories[0]?.id ?? '');
       setCategoryId(validEditingCat);
       setDescription(editingApp.description);
-      setThumbnail(editingApp.thumbnail);
+      const normalizedThumb =
+        LEGACY_THUMBNAIL_UPGRADE_MAP[editingApp.thumbnail] ?? editingApp.thumbnail;
+      setThumbnail(normalizedThumb);
 
       const isPreset =
-        PHOTO_PRESETS.some((p) => p.value === editingApp.thumbnail) ||
-        VECTOR_PRESETS.some((p) => p.value === editingApp.thumbnail);
+        PHOTO_PRESETS.some((p) => p.value === normalizedThumb) ||
+        VECTOR_PRESETS.some((p) => p.value === normalizedThumb);
 
       if (isPreset) {
         setThumbnailTab('preset');
         setImageUrlInput('');
-      } else if (editingApp.thumbnail.startsWith('data:')) {
+      } else if (normalizedThumb.startsWith('data:')) {
         setThumbnailTab('upload');
         setImageUrlInput('');
       } else {
         setThumbnailTab('url');
-        setImageUrlInput(editingApp.thumbnail);
+        setImageUrlInput(normalizedThumb);
       }
     } else {
       setName('');
@@ -404,16 +410,41 @@ export function AppFormModal({
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-12">
                 {/* Preview */}
-                <div className="sm:col-span-5">
-                  <p className="mb-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                    Pratinjau Kartu (4:3)
-                  </p>
-                  <div className="aspect-[4/3] w-full overflow-hidden rounded-lg border border-slate-200 bg-slate-100 dark:border-slate-700 dark:bg-slate-800">
-                    <AppThumbnail
-                      src={thumbnail}
-                      alt="Pratinjau thumbnail aplikasi"
-                      title={name.trim() || 'Pratinjau Aplikasi'}
-                    />
+                <div className="sm:col-span-5 space-y-3">
+                  <div>
+                    <p className="mb-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      Pratinjau Ikon Menu (Ringkas)
+                    </p>
+                    <div className="flex items-center gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-700 dark:bg-slate-800/50">
+                      <div className="h-14 w-14 shrink-0 overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs dark:border-slate-700 dark:bg-slate-900">
+                        <AppThumbnail
+                          src={thumbnail}
+                          alt="Pratinjau ikon menu"
+                          title={name.trim() || 'Pratinjau Aplikasi'}
+                          compact
+                        />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
+                          {name.trim() || 'Nama Aplikasi'}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Tampilan Ikon Menu
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                  <div>
+                    <p className="mb-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      Pratinjau Kartu Detail (4:3)
+                    </p>
+                    <div className="aspect-[4/3] w-full overflow-hidden rounded-lg border border-slate-200 bg-slate-100 dark:border-slate-700 dark:bg-slate-800">
+                      <AppThumbnail
+                        src={thumbnail}
+                        alt="Pratinjau thumbnail aplikasi"
+                        title={name.trim() || 'Pratinjau Aplikasi'}
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -423,7 +454,7 @@ export function AppFormModal({
                     <div className="space-y-3">
                       <div>
                         <p className="mb-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                          Foto Editorial Akademik
+                          Ikon Aplikasi Modern
                         </p>
                         <div className="grid grid-cols-3 gap-2">
                           {PHOTO_PRESETS.map((preset) => {
@@ -434,7 +465,7 @@ export function AppFormModal({
                                 type="button"
                                 onClick={() => setThumbnail(preset.value)}
                                 title={preset.label}
-                                className={`relative aspect-[4/3] overflow-hidden rounded-md border-2 transition-all ${
+                                className={`relative aspect-square overflow-hidden rounded-xl border-2 transition-all ${
                                   selected
                                     ? 'border-indigo-600 ring-2 ring-indigo-500/30 dark:border-indigo-400'
                                     : 'border-slate-200 hover:border-slate-400 dark:border-slate-700'
@@ -458,7 +489,7 @@ export function AppFormModal({
 
                       <div>
                         <p className="mb-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                          Ilustrasi Vektor Bawaan
+                          Ikon Vektor Geometris
                         </p>
                         <div className="grid grid-cols-3 gap-2">
                           {VECTOR_PRESETS.map((preset) => {
@@ -469,7 +500,7 @@ export function AppFormModal({
                                 type="button"
                                 onClick={() => setThumbnail(preset.value)}
                                 title={preset.label}
-                                className={`relative aspect-[4/3] overflow-hidden rounded-md border-2 transition-all ${
+                                className={`relative aspect-square overflow-hidden rounded-xl border-2 transition-all ${
                                   selected
                                     ? 'border-indigo-600 ring-2 ring-indigo-500/30 dark:border-indigo-400'
                                     : 'border-slate-200 hover:border-slate-400 dark:border-slate-700'
@@ -479,6 +510,7 @@ export function AppFormModal({
                                   src={preset.value}
                                   alt={preset.label}
                                   title={preset.label.replace('Ilustrasi ', '')}
+                                  compact
                                 />
                                 {selected && (
                                   <span className="absolute top-1 right-1 flex h-5 w-5 items-center justify-center rounded-full bg-indigo-600 text-white">

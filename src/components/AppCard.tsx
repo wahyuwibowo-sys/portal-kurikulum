@@ -71,7 +71,7 @@ export function AppCard({
           className="flex flex-1 flex-col items-center justify-between px-3.5 pt-5 pb-3.5 text-center focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-emerald-600"
         >
           <div className="flex flex-col items-center">
-            <div className="h-16 w-16 shrink-0 overflow-hidden rounded-xl border border-slate-100 bg-slate-50 shadow-2xs transition-transform duration-150 group-hover:scale-105 dark:border-slate-800 dark:bg-slate-800">
+            <div className="h-[68px] w-[68px] shrink-0 overflow-hidden rounded-2xl border border-slate-200/75 bg-slate-50 shadow-xs ring-1 ring-black/[0.03] transition-all duration-200 group-hover:scale-105 group-hover:shadow-sm dark:border-slate-700/80 dark:bg-slate-800 dark:ring-white/[0.06]">
               <AppThumbnail
                 src={app.thumbnail}
                 alt={`Ikon ${app.name}`}
