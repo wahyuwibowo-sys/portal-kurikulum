@@ -226,7 +226,7 @@ export function AppFormModal({
               {editingApp ? 'Edit Aplikasi Kurikulum' : 'Tambah Aplikasi Baru'}
             </h2>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              Perubahan disinkronkan secara real-time ke Cloud Firestore.
+              Perubahan tersimpan otomatis dan disinkronkan ke Cloud Firestore.
             </p>
           </div>
           <button
