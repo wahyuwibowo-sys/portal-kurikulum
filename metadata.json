@@ -1,0 +1,8 @@
+{
+  "name": "Remix Portal Kurikulum Sekolah",
+  "description": "Dashboard portal terpadu kumpulan tautan aplikasi Admin Kurikulum Sekolah dan Tata Usaha dengan penyimpanan lokal otomatis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
