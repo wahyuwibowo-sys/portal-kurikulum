@@ -120,6 +120,34 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidAdminSecurityConfig(data) {
+      return data.keys().hasAll([
+        'salt',
+        'passwordHash',
+        'algorithm',
+        'iterations',
+        'updatedBy',
+        'createdAt',
+        'updatedAt'
+      ])
+        && data.keys().hasOnly([
+          'salt',
+          'passwordHash',
+          'algorithm',
+          'iterations',
+          'updatedBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.salt is string && data.salt.size() >= 16 && data.salt.size() <= 128
+        && data.passwordHash is string && data.passwordHash.size() >= 32 && data.passwordHash.size() <= 256
+        && data.algorithm is string && data.algorithm == 'PBKDF2-SHA256'
+        && data.iterations is int && data.iterations == 100000
+        && data.updatedBy is string && data.updatedBy == request.auth.uid && isValidId(data.updatedBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
     // --- Collection Rules ---
     match /portalConfig/{configId} {
       allow get: if configId == 'identity';
@@ -217,6 +245,32 @@ service cloud.firestore {
       allow delete: if isValidId(adminId)
         && isBootstrappedAdmin()
         && adminId != request.auth.uid;
+    }
+
+    match /adminConfig/{configId} {
+      allow get: if configId == 'security'
+        && isVerifiedUser()
+        && isAdmin();
+      allow list: if false;
+      allow create: if configId == 'security'
+        && isVerifiedUser()
+        && isValidAdminSecurityConfig(incoming())
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if configId == 'security'
+        && isVerifiedUser()
+        && isValidAdminSecurityConfig(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'salt',
+          'passwordHash',
+          'algorithm',
+          'iterations',
+          'updatedBy',
+          'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if false;
     }
   }
 }

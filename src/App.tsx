@@ -49,13 +49,10 @@ import {
   ThemeMode,
 } from './types/portal';
 import {
-  loadAdminPin,
-  loadAdminSession,
+  clearLegacyAdminStorage,
   loadPortalState,
   loadThemeMode,
   parsePortalFromUrlSearch,
-  saveAdminPin,
-  saveAdminSession,
   savePortalState,
   saveThemeMode,
 } from './utils/storage';
@@ -79,13 +76,14 @@ function generateId(prefix: string): string {
 export default function App() {
   const [portalState, setPortalState] = useState<PortalState>(() => loadPortalState());
   const [theme, setTheme] = useState<ThemeMode>(() => loadThemeMode());
-  const [isAdmin, setIsAdmin] = useState<boolean>(() => loadAdminSession());
-  const [adminPin, setAdminPin] = useState<string>(() => loadAdminPin());
+  const [isAdminUnlocked, setIsAdminUnlocked] = useState<boolean>(false);
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [isCloudAdmin, setIsCloudAdmin] = useState<boolean>(false);
   const [authChecking, setAuthChecking] = useState<boolean>(true);
   const [isRemoteSeeded, setIsRemoteSeeded] = useState<boolean>(false);
   const [fatalError, setFatalError] = useState<Error | null>(null);
+
+  const isAdmin = Boolean(isCloudAdmin && authUser && isAdminUnlocked);
 
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -112,8 +110,11 @@ export default function App() {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const seededAttemptRef = useRef<boolean>(false);
-  const hasPendingLocalChangesRef = useRef<boolean>(false);
   const portalStateRef = useRef<PortalState>(portalState);
+
+  useEffect(() => {
+    clearLegacyAdminStorage();
+  }, []);
 
   useEffect(() => {
     portalStateRef.current = portalState;
@@ -134,10 +135,6 @@ export default function App() {
   }, [portalState]);
 
   useEffect(() => {
-    saveAdminSession(isAdmin);
-  }, [isAdmin]);
-
-  useEffect(() => {
     const shared = parsePortalFromUrlSearch(window.location.search);
     if (shared) {
       setPortalState(shared);
@@ -154,6 +151,7 @@ export default function App() {
       setAuthUser(user);
       if (!user) {
         setIsCloudAdmin(false);
+        setIsAdminUnlocked(false);
         setAuthChecking(false);
         return;
       }
@@ -161,8 +159,12 @@ export default function App() {
       try {
         const adminStatus = await checkUserIsAdmin(user);
         setIsCloudAdmin(adminStatus);
+        if (!adminStatus) {
+          setIsAdminUnlocked(false);
+        }
       } catch (err) {
         setIsCloudAdmin(false);
+        setIsAdminUnlocked(false);
         if (isQuotaExceededError(err)) {
           setNotice('Kuota harian Firestore tercapai. Kuota akan pulih keesokan harinya.');
         }
@@ -178,7 +180,7 @@ export default function App() {
     const unsubscribePortal = subscribePortalData({
       onRemoteState: ({ identity, categories, apps, isSeeded }) => {
         setIsRemoteSeeded(isSeeded);
-        if (!isSeeded || hasPendingLocalChangesRef.current) return;
+        if (!isSeeded) return;
         setPortalState((prev) => ({
           identity: identity ?? prev.identity,
           categories: categories && categories.length > 0 ? categories : prev.categories,
@@ -198,36 +200,18 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!isCloudAdmin || !authUser) {
+    if (!isCloudAdmin || !authUser || isRemoteSeeded || seededAttemptRef.current) {
       return;
     }
-    if (hasPendingLocalChangesRef.current) {
-      hasPendingLocalChangesRef.current = false;
-      void replacePortalInFirestore(authUser.uid, portalStateRef.current)
-        .then(() => {
-          setNotice('Perubahan lokal berhasil disinkronkan ke Cloud Firestore.');
-        })
-        .catch((err) => {
-          hasPendingLocalChangesRef.current = true;
-          if (isQuotaExceededError(err)) {
-            setNotice('Kuota harian Firestore tercapai. Silakan coba kembali besok.');
-          } else {
-            setFatalError(err instanceof Error ? err : new Error(String(err)));
-          }
-        });
-      return;
-    }
-    if (!isRemoteSeeded && !seededAttemptRef.current) {
-      seededAttemptRef.current = true;
-      void seedPortalIfEmpty(authUser.uid, portalStateRef.current).catch((err) => {
-        seededAttemptRef.current = false;
-        if (isQuotaExceededError(err)) {
-          setNotice('Kuota harian Firestore tercapai. Silakan coba kembali besok.');
-        } else {
-          setFatalError(err instanceof Error ? err : new Error(String(err)));
-        }
-      });
-    }
+    seededAttemptRef.current = true;
+    void seedPortalIfEmpty(authUser.uid, portalStateRef.current).catch((err) => {
+      seededAttemptRef.current = false;
+      if (isQuotaExceededError(err)) {
+        setNotice('Kuota harian Firestore tercapai. Silakan coba kembali besok.');
+      } else {
+        setFatalError(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
   }, [isCloudAdmin, authUser, isRemoteSeeded]);
 
   useEffect(() => {
@@ -305,52 +289,41 @@ export default function App() {
       setNotice('Kuota harian Firestore telah tercapai. Kuota akan pulih keesokan harinya.');
       return;
     }
-    hasPendingLocalChangesRef.current = true;
-    setNotice('Perubahan disimpan lokal. Sinkronisasi cloud tertunda.');
+    setNotice('Gagal menyimpan ke Cloud Firestore. Pastikan akun Admin aktif.');
     console.error(err);
   };
 
   const handleLoginSuccess = () => {
-    setIsAdmin(true);
-    setNotice(
-      isCloudAdmin
-        ? 'Mode Admin aktif (tersinkron ke Cloud Firestore).'
-        : 'Mode Admin aktif. Anda dapat mengelola aplikasi & kategori.',
-    );
+    if (!isCloudAdmin || !authUser) return;
+    setIsAdminUnlocked(true);
+    setNotice('Mode Admin aktif & tersinkron ke Cloud Firestore.');
   };
 
   const handleLogoutAdmin = () => {
-    setIsAdmin(false);
+    setIsAdminUnlocked(false);
     setIsEditingHeroIdentity(false);
     setIsAppModalOpen(false);
     setIsCategoryModalOpen(false);
     setIsBackupModalOpen(false);
     setDeletingApp(null);
-    setNotice('Kembali ke Mode Pengguna.');
+    setNotice('Mode Admin dikunci. Kembali ke Mode Pengguna.');
   };
 
-  const handlePinChanged = (nextPin: string) => {
-    saveAdminPin(nextPin);
-    setAdminPin(nextPin);
-    setNotice('Sandi Admin berhasil diperbarui.');
+  const handlePinChanged = () => {
+    setNotice('Sandi Admin berhasil diperbarui di Cloud Firestore.');
   };
 
   const handleUpdateIdentity = async (nextIdentity: SchoolIdentity) => {
-    if (!isAdmin) return;
+    if (!isAdmin || !authUser) return;
     setPortalState((prev) => ({
       ...prev,
       identity: nextIdentity,
     }));
-    if (isCloudAdmin && authUser) {
-      try {
-        await saveIdentityToFirestore(authUser.uid, nextIdentity);
-        setNotice('Identitas sekolah diperbarui di Cloud Firestore.');
-      } catch (err) {
-        handleFirestoreWriteError(err);
-      }
-    } else {
-      hasPendingLocalChangesRef.current = true;
-      setNotice('Identitas sekolah diperbarui.');
+    try {
+      await saveIdentityToFirestore(authUser.uid, nextIdentity);
+      setNotice('Identitas sekolah diperbarui di Cloud Firestore.');
+    } catch (err) {
+      handleFirestoreWriteError(err);
     }
   };
 
@@ -388,7 +361,7 @@ export default function App() {
   };
 
   const handleSubmitAppForm = async (values: AppFormValues) => {
-    if (!isAdmin) return;
+    if (!isAdmin || !authUser) return;
     const now = Date.now();
     let nextCategories = portalState.categories;
     let targetCategoryId = nextCategories.some((c) => c.id === values.categoryId)
@@ -433,16 +406,11 @@ export default function App() {
         categories: nextCategories,
         apps: prev.apps.map((item) => (item.id === editingApp.id ? updatedApp : item)),
       }));
-      if (isCloudAdmin && authUser) {
-        try {
-          await updateAppInFirestore(authUser.uid, updatedApp, newCategoryPayload);
-          setNotice(`Aplikasi "${values.name}" diperbarui.`);
-        } catch (err) {
-          handleFirestoreWriteError(err);
-        }
-      } else {
-        hasPendingLocalChangesRef.current = true;
+      try {
+        await updateAppInFirestore(authUser.uid, updatedApp, newCategoryPayload);
         setNotice(`Aplikasi "${values.name}" diperbarui.`);
+      } catch (err) {
+        handleFirestoreWriteError(err);
       }
     } else {
       const newApp: PortalApp = {
@@ -462,16 +430,11 @@ export default function App() {
       }));
       const targetCatName =
         nextCategories.find((c) => c.id === targetCategoryId)?.name ?? 'portal';
-      if (isCloudAdmin && authUser) {
-        try {
-          await createAppInFirestore(authUser.uid, newApp, newCategoryPayload);
-          setNotice(`Aplikasi "${values.name}" ditambahkan ke ${targetCatName}.`);
-        } catch (err) {
-          handleFirestoreWriteError(err);
-        }
-      } else {
-        hasPendingLocalChangesRef.current = true;
+      try {
+        await createAppInFirestore(authUser.uid, newApp, newCategoryPayload);
         setNotice(`Aplikasi "${values.name}" ditambahkan ke ${targetCatName}.`);
+      } catch (err) {
+        handleFirestoreWriteError(err);
       }
     }
 
@@ -492,25 +455,18 @@ export default function App() {
       apps: prev.apps.filter((a) => a.id !== appId),
     }));
     setDeletingApp(null);
-    if (isCloudAdmin && authUser) {
-      try {
-        await deleteAppInFirestore(appId);
-        if (target) {
-          setNotice(`Aplikasi "${target.name}" dihapus.`);
-        }
-      } catch (err) {
-        handleFirestoreWriteError(err);
-      }
-    } else {
-      hasPendingLocalChangesRef.current = true;
+    try {
+      await deleteAppInFirestore(appId);
       if (target) {
         setNotice(`Aplikasi "${target.name}" dihapus.`);
       }
+    } catch (err) {
+      handleFirestoreWriteError(err);
     }
   };
 
   const handleAddCategory = async (name: string, icon: CategoryIconKey) => {
-    if (!isAdmin) return;
+    if (!isAdmin || !authUser) return;
     const newCat: CategoryItem = {
       id: generateId('cat'),
       name,
@@ -522,16 +478,11 @@ export default function App() {
       ...prev,
       categories: [...prev.categories, newCat],
     }));
-    if (isCloudAdmin && authUser) {
-      try {
-        await createCategoryInFirestore(authUser.uid, newCat, nextOrder);
-        setNotice(`Kategori "${name}" ditambahkan.`);
-      } catch (err) {
-        handleFirestoreWriteError(err);
-      }
-    } else {
-      hasPendingLocalChangesRef.current = true;
+    try {
+      await createCategoryInFirestore(authUser.uid, newCat, nextOrder);
       setNotice(`Kategori "${name}" ditambahkan.`);
+    } catch (err) {
+      handleFirestoreWriteError(err);
     }
   };
 
@@ -543,16 +494,11 @@ export default function App() {
         cat.id === categoryId ? { ...cat, name: nextName } : cat,
       ),
     }));
-    if (isCloudAdmin && authUser) {
-      try {
-        await renameCategoryInFirestore(categoryId, nextName);
-        setNotice(`Nama kategori diperbarui menjadi "${nextName}".`);
-      } catch (err) {
-        handleFirestoreWriteError(err);
-      }
-    } else {
-      hasPendingLocalChangesRef.current = true;
+    try {
+      await renameCategoryInFirestore(categoryId, nextName);
       setNotice(`Nama kategori diperbarui menjadi "${nextName}".`);
+    } catch (err) {
+      handleFirestoreWriteError(err);
     }
   };
 
@@ -580,61 +526,44 @@ export default function App() {
       setSelectedCategoryId('all');
     }
 
-    if (isCloudAdmin && authUser) {
-      try {
-        await deleteCategoryAndReassignAppsInFirestore(
-          categoryId,
-          fallbackCategoryId,
-          affectedAppIds,
-        );
-        if (deletedName) {
-          setNotice(`Kategori "${deletedName}" dihapus.`);
-        }
-      } catch (err) {
-        handleFirestoreWriteError(err);
-      }
-    } else {
-      hasPendingLocalChangesRef.current = true;
+    try {
+      await deleteCategoryAndReassignAppsInFirestore(
+        categoryId,
+        fallbackCategoryId,
+        affectedAppIds,
+      );
       if (deletedName) {
         setNotice(`Kategori "${deletedName}" dihapus.`);
       }
+    } catch (err) {
+      handleFirestoreWriteError(err);
     }
   };
 
   const handleImportState = async (nextState: PortalState) => {
-    if (!isAdmin) return;
+    if (!isAdmin || !authUser) return;
     setPortalState(nextState);
     setSelectedCategoryId('all');
     setSearchQuery('');
-    if (isCloudAdmin && authUser) {
-      try {
-        await replacePortalInFirestore(authUser.uid, nextState);
-        setNotice('Data portal berhasil diimpor dan disinkronkan ke Cloud Firestore.');
-      } catch (err) {
-        handleFirestoreWriteError(err);
-      }
-    } else {
-      hasPendingLocalChangesRef.current = true;
-      setNotice('Data portal berhasil diimpor dari JSON.');
+    try {
+      await replacePortalInFirestore(authUser.uid, nextState);
+      setNotice('Data portal berhasil diimpor dan disinkronkan ke Cloud Firestore.');
+    } catch (err) {
+      handleFirestoreWriteError(err);
     }
   };
 
   const handleResetToDefault = async () => {
-    if (!isAdmin) return;
+    if (!isAdmin || !authUser) return;
     const initial = createInitialPortalState();
     setPortalState(initial);
     setSelectedCategoryId('all');
     setSearchQuery('');
-    if (isCloudAdmin && authUser) {
-      try {
-        await replacePortalInFirestore(authUser.uid, initial);
-        setNotice('Portal dikembalikan ke data awal kurikulum.');
-      } catch (err) {
-        handleFirestoreWriteError(err);
-      }
-    } else {
-      hasPendingLocalChangesRef.current = true;
+    try {
+      await replacePortalInFirestore(authUser.uid, initial);
       setNotice('Portal dikembalikan ke data awal kurikulum.');
+    } catch (err) {
+      handleFirestoreWriteError(err);
     }
   };
 
@@ -1151,7 +1080,6 @@ export default function App() {
       <AdminAuthModal
         isOpen={adminAuthModal !== null}
         mode={adminAuthModal ?? 'login'}
-        currentPin={adminPin}
         currentUser={authUser}
         isCloudAdmin={isCloudAdmin}
         authChecking={authChecking}

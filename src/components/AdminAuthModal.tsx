@@ -1,37 +1,36 @@
 import { useEffect, useState } from 'react';
 import {
-  Cloud,
-  CloudOff,
   Eye,
   EyeOff,
   KeyRound,
   LogOut,
+  ShieldAlert,
   ShieldCheck,
   X,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
+  hasAdminPasscodeConfigured,
+  setAdminPasscodeInFirestore,
   signInAdminWithGoogle,
   signOutFirebaseUser,
+  verifyAdminPasscodeInFirestore,
 } from '../services/portalFirestore';
-import { DEFAULT_ADMIN_PIN } from '../utils/storage';
 
 interface AdminAuthModalProps {
   isOpen: boolean;
   mode: 'login' | 'change-pin';
-  currentPin: string;
   currentUser: User | null;
   isCloudAdmin: boolean;
   authChecking: boolean;
   onClose: () => void;
   onLoginSuccess: () => void;
-  onPinChanged: (nextPin: string) => void;
+  onPinChanged: () => void;
 }
 
 export function AdminAuthModal({
   isOpen,
   mode,
-  currentPin,
   currentUser,
   isCloudAdmin,
   authChecking,
@@ -45,7 +44,9 @@ export function AdminAuthModal({
   const [confirmPinInput, setConfirmPinInput] = useState('');
   const [showPin, setShowPin] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [cloudLoading, setCloudLoading] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [checkingPasscode, setCheckingPasscode] = useState(false);
+  const [hasPasscode, setHasPasscode] = useState<boolean | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -55,7 +56,7 @@ export function AdminAuthModal({
     setConfirmPinInput('');
     setShowPin(false);
     setError(null);
-    setCloudLoading(false);
+    setIsSubmitting(false);
 
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -64,66 +65,176 @@ export function AdminAuthModal({
     return () => window.removeEventListener('keydown', handleEsc);
   }, [isOpen, mode, onClose]);
 
+  useEffect(() => {
+    if (!isOpen || !isCloudAdmin || !currentUser) {
+      setHasPasscode(null);
+      setCheckingPasscode(false);
+      return;
+    }
+
+    let cancelled = false;
+    setCheckingPasscode(true);
+    setError(null);
+    void hasAdminPasscodeConfigured()
+      .then((configured) => {
+        if (!cancelled) {
+          setHasPasscode(configured);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setError('Gagal memeriksa konfigurasi sandi admin di Cloud Firestore.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setCheckingPasscode(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, isCloudAdmin, currentUser]);
+
   if (!isOpen) return null;
 
-  const handleLoginSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (pinInput.trim() !== currentPin) {
-      setError('Sandi Admin tidak sesuai. Silakan periksa kembali.');
-      return;
-    }
-    onLoginSuccess();
-    onClose();
-  };
-
-  const handleChangePinSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (oldPinInput.trim() !== currentPin) {
-      setError('Sandi lama tidak sesuai.');
-      return;
-    }
-    if (newPinInput.trim().length < 4) {
-      setError('Sandi baru minimal 4 karakter atau angka.');
-      return;
-    }
-    if (newPinInput.trim() !== confirmPinInput.trim()) {
-      setError('Konfirmasi sandi baru tidak cocok.');
-      return;
-    }
-    onPinChanged(newPinInput.trim());
-    onClose();
-  };
-
-  const handleConnectGoogle = async () => {
+  const handleGoogleLogin = async () => {
     setError(null);
-    setCloudLoading(true);
+    setIsSubmitting(true);
     try {
       await signInAdminWithGoogle();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (message.includes('popup-closed-by-user')) {
-        setError('Jendela login Google ditutup sebelum selesai.');
+        setError('Jendela login Google ditutup sebelum proses selesai.');
       } else if (message.includes('popup-blocked')) {
-        setError('Popup login diblokir browser. Izinkan popup lalu coba lagi.');
+        setError('Popup login diblokir oleh browser. Izinkan popup untuk situs ini lalu coba lagi.');
       } else {
-        setError('Gagal menghubungkan akun Google.');
+        setError('Gagal masuk dengan akun Google. Silakan coba kembali.');
       }
     } finally {
-      setCloudLoading(false);
+      setIsSubmitting(false);
     }
   };
 
-  const handleDisconnectGoogle = async () => {
+  const handleSwitchAccount = async () => {
     setError(null);
-    setCloudLoading(true);
+    setIsSubmitting(true);
     try {
       await signOutFirebaseUser();
-    } catch {
-      setError('Gagal memutuskan koneksi akun Google.');
+      await signInAdminWithGoogle();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (!message.includes('popup-closed-by-user')) {
+        setError('Gagal mengganti akun Google. Silakan coba kembali.');
+      }
     } finally {
-      setCloudLoading(false);
+      setIsSubmitting(false);
     }
   };
+
+  const handleSignOutGoogle = async () => {
+    setError(null);
+    setIsSubmitting(true);
+    try {
+      await signOutFirebaseUser();
+      onClose();
+    } catch {
+      setError('Gagal keluar dari akun Google.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleFirstTimeSetupSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser || !isCloudAdmin) return;
+    setError(null);
+
+    const nextPasscode = newPinInput.trim();
+    if (nextPasscode.length < 6) {
+      setError('Sandi admin minimal 6 karakter agar aman.');
+      return;
+    }
+    if (nextPasscode !== confirmPinInput.trim()) {
+      setError('Konfirmasi sandi tidak cocok.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      await setAdminPasscodeInFirestore(currentUser.uid, nextPasscode);
+      setHasPasscode(true);
+      onLoginSuccess();
+      onClose();
+    } catch {
+      setError('Gagal menyimpan sandi admin ke Cloud Firestore.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser || !isCloudAdmin) {
+      setError('Akun Google Admin harus terverifikasi terlebih dahulu.');
+      return;
+    }
+    setError(null);
+    setIsSubmitting(true);
+    try {
+      const valid = await verifyAdminPasscodeInFirestore(pinInput.trim());
+      if (!valid) {
+        setError('Sandi Admin tidak sesuai. Silakan periksa kembali.');
+        return;
+      }
+      onLoginSuccess();
+      onClose();
+    } catch {
+      setError('Gagal memverifikasi sandi admin. Periksa koneksi internet Anda.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleChangePinSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser || !isCloudAdmin) {
+      setError('Hanya akun Admin Kurikulum yang dapat mengubah sandi.');
+      return;
+    }
+    setError(null);
+
+    const nextPasscode = newPinInput.trim();
+    if (nextPasscode.length < 6) {
+      setError('Sandi baru minimal 6 karakter.');
+      return;
+    }
+    if (nextPasscode !== confirmPinInput.trim()) {
+      setError('Konfirmasi sandi baru tidak cocok.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const validOld = await verifyAdminPasscodeInFirestore(oldPinInput.trim());
+      if (!validOld) {
+        setError('Sandi saat ini tidak sesuai.');
+        return;
+      }
+      await setAdminPasscodeInFirestore(currentUser.uid, nextPasscode);
+      onPinChanged();
+      onClose();
+    } catch {
+      setError('Gagal memperbarui sandi admin di Cloud Firestore.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const isUnauthorizedSignedIn = Boolean(currentUser && !isCloudAdmin && !authChecking);
+  const isAuthorized = Boolean(currentUser && isCloudAdmin && !authChecking);
 
   return (
     <div
@@ -138,10 +249,12 @@ export function AdminAuthModal({
       <div className="w-full max-w-sm overflow-hidden rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-start justify-between gap-3">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-400">
-            {mode === 'login' ? (
-              <ShieldCheck className="h-5 w-5" aria-hidden="true" />
-            ) : (
+            {isUnauthorizedSignedIn ? (
+              <ShieldAlert className="h-5 w-5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+            ) : mode === 'change-pin' ? (
               <KeyRound className="h-5 w-5" aria-hidden="true" />
+            ) : (
+              <ShieldCheck className="h-5 w-5" aria-hidden="true" />
             )}
           </div>
           <button
@@ -158,12 +271,24 @@ export function AdminAuthModal({
           id="admin-auth-title"
           className="mt-4 text-lg font-bold tracking-tight text-slate-900 dark:text-white"
         >
-          {mode === 'login' ? 'Masuk Mode Admin' : 'Ubah Sandi Admin'}
+          {isUnauthorizedSignedIn
+            ? 'Akses Akun Ditolak'
+            : mode === 'change-pin'
+              ? 'Ubah Sandi Admin'
+              : isAuthorized && hasPasscode === false
+                ? 'Atur Sandi Admin'
+                : 'Masuk Mode Admin'}
         </h2>
         <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-          {mode === 'login'
-            ? 'Masukkan sandi admin untuk menambah, mengedit, atau menghapus aplikasi dan kategori.'
-            : 'Perbarui sandi akses Admin Kurikulum pada portal ini.'}
+          {!currentUser
+            ? 'Mode Admin hanya dapat dibuka oleh akun Google Admin Kurikulum yang terdaftar.'
+            : isUnauthorizedSignedIn
+              ? 'Akun Google yang aktif tidak memiliki izin sebagai Admin Kurikulum.'
+              : mode === 'change-pin'
+                ? 'Perbarui sandi akses Admin Kurikulum yang tersimpan aman di Cloud Firestore.'
+                : hasPasscode === false
+                  ? 'Buat sandi rahasia Anda untuk mengunci & membuka Mode Admin pada akun ini.'
+                  : `Akun terverifikasi (${currentUser?.email}). Masukkan sandi admin untuk membuka akses pengelolaan.`}
         </p>
 
         {error && (
@@ -175,7 +300,123 @@ export function AdminAuthModal({
           </div>
         )}
 
-        {mode === 'login' ? (
+        {authChecking || (isAuthorized && checkingPasscode) ? (
+          <div className="mt-5 py-4 text-center text-xs text-slate-500 dark:text-slate-400">
+            Memeriksa otorisasi akun admin...
+          </div>
+        ) : !currentUser ? (
+          <div className="mt-5 space-y-2.5">
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={handleGoogleLogin}
+              className="flex h-10 w-full items-center justify-center gap-2.5 rounded-lg bg-emerald-600 px-4 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-emerald-700 disabled:opacity-60"
+            >
+              <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  fill="currentColor"
+                  d="M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.1 3.2-7.27 7.2-7.27c3.09 0 4.9 1.97 4.9 1.97L19 4.72S16.56 2 12.1 2C6.42 2 2.03 6.8 2.03 12c0 5.05 4.13 10 10.22 10c5.35 0 9.25-3.67 9.25-9.09c0-1.15-.15-1.81-.15-1.81"
+                />
+              </svg>
+              <span>{isSubmitting ? 'Memeriksa Akun...' : 'Verifikasi Akun Google Admin'}</span>
+            </button>
+          </div>
+        ) : isUnauthorizedSignedIn ? (
+          <div className="mt-4 space-y-3">
+            <div
+              role="alert"
+              className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
+            >
+              <p className="font-semibold">Akun: {currentUser.email}</p>
+              <p className="mt-1 text-[11px] opacity-90">
+                Untuk mencegah akses tidak sah, Mode Admin tidak dapat dibuka dari akun lain.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={handleSwitchAccount}
+              className="flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60"
+            >
+              <span>Ganti ke Akun Admin</span>
+            </button>
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={handleSignOutGoogle}
+              className="flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+            >
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Keluar Akun</span>
+            </button>
+          </div>
+        ) : mode === 'login' && hasPasscode === false ? (
+          <form onSubmit={handleFirstTimeSetupSubmit} className="mt-4 space-y-3">
+            <div>
+              <label
+                htmlFor="setup-pin-input"
+                className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300"
+              >
+                Sandi Admin Baru (min. 6 karakter)
+              </label>
+              <input
+                id="setup-pin-input"
+                type={showPin ? 'text' : 'password'}
+                value={newPinInput}
+                onChange={(e) => setNewPinInput(e.target.value)}
+                required
+                minLength={6}
+                autoFocus
+                className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 font-mono-tabular text-sm text-slate-900 focus:border-emerald-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="setup-confirm-pin-input"
+                className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300"
+              >
+                Ulangi Sandi Admin
+              </label>
+              <input
+                id="setup-confirm-pin-input"
+                type={showPin ? 'text' : 'password'}
+                value={confirmPinInput}
+                onChange={(e) => setConfirmPinInput(e.target.value)}
+                required
+                minLength={6}
+                className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 font-mono-tabular text-sm text-slate-900 focus:border-emerald-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+            </div>
+
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+              <input
+                type="checkbox"
+                checked={showPin}
+                onChange={(e) => setShowPin(e.target.checked)}
+                className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
+              />
+              <span>Tampilkan sandi</span>
+            </label>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="h-9 rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="h-9 rounded-lg bg-emerald-600 px-4 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+              >
+                {isSubmitting ? 'Menyimpan...' : 'Simpan & Buka Admin'}
+              </button>
+            </div>
+          </form>
+        ) : mode === 'login' ? (
           <>
             <form onSubmit={handleLoginSubmit} className="mt-4 space-y-4">
               <div>
@@ -205,11 +446,6 @@ export function AdminAuthModal({
                     {showPin ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
                 </div>
-                {currentPin === DEFAULT_ADMIN_PIN && (
-                  <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                    Sandi awal: <span className="font-mono-tabular font-semibold">123456</span> (dapat diubah setelah masuk).
-                  </p>
-                )}
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-1">
@@ -222,57 +458,27 @@ export function AdminAuthModal({
                 </button>
                 <button
                   type="submit"
-                  className="h-9 rounded-lg bg-emerald-600 px-4 text-sm font-semibold text-white hover:bg-emerald-700"
+                  disabled={isSubmitting}
+                  className="h-9 rounded-lg bg-emerald-600 px-4 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
                 >
-                  Buka Akses Admin
+                  {isSubmitting ? 'Memverifikasi...' : 'Buka Akses Admin'}
                 </button>
               </div>
             </form>
 
-            {/* Optional Firebase Cloud Sync connection */}
-            <div className="mt-5 border-t border-slate-200 pt-4 dark:border-slate-800">
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <p className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
-                    {isCloudAdmin ? (
-                      <Cloud className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                    ) : (
-                      <CloudOff className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
-                    )}
-                    <span>Sinkronisasi Cloud Firestore</span>
-                  </p>
-                  <p className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
-                    {authChecking
-                      ? 'Memeriksa sesi Firebase...'
-                      : isCloudAdmin
-                        ? `Terhubung: ${currentUser?.email}`
-                        : currentUser
-                          ? `Akun (${currentUser.email}) bukan admin cloud`
-                          : 'Opsional: hubungkan Google agar tersinkron ke semua perangkat'}
-                  </p>
-                </div>
-                {isCloudAdmin ? (
-                  <button
-                    type="button"
-                    disabled={cloudLoading}
-                    onClick={handleDisconnectGoogle}
-                    title="Putuskan koneksi Google"
-                    className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-slate-200 px-2 text-[11px] font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                  >
-                    <LogOut className="h-3 w-3" aria-hidden="true" />
-                    <span>Putuskan</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={cloudLoading || authChecking}
-                    onClick={handleConnectGoogle}
-                    className="inline-flex h-7 shrink-0 items-center rounded-md border border-emerald-200 bg-emerald-50 px-2.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
-                  >
-                    {cloudLoading ? 'Memproses...' : 'Hubungkan'}
-                  </button>
-                )}
-              </div>
+            <div className="mt-4 flex items-center justify-between border-t border-slate-200 pt-3 dark:border-slate-800">
+              <span className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                {currentUser.email}
+              </span>
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={handleSignOutGoogle}
+                className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-rose-600 hover:underline dark:text-rose-400"
+              >
+                <LogOut className="h-3 w-3" aria-hidden="true" />
+                <span>Keluar Akun</span>
+              </button>
             </div>
           </>
         ) : (
@@ -300,7 +506,7 @@ export function AdminAuthModal({
                 htmlFor="new-pin-input"
                 className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300"
               >
-                Sandi Baru (min. 4 karakter)
+                Sandi Baru (min. 6 karakter)
               </label>
               <input
                 id="new-pin-input"
@@ -308,7 +514,7 @@ export function AdminAuthModal({
                 value={newPinInput}
                 onChange={(e) => setNewPinInput(e.target.value)}
                 required
-                minLength={4}
+                minLength={6}
                 className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 font-mono-tabular text-sm text-slate-900 focus:border-emerald-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
               />
             </div>
@@ -326,7 +532,7 @@ export function AdminAuthModal({
                 value={confirmPinInput}
                 onChange={(e) => setConfirmPinInput(e.target.value)}
                 required
-                minLength={4}
+                minLength={6}
                 className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 font-mono-tabular text-sm text-slate-900 focus:border-emerald-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
               />
             </div>
@@ -351,9 +557,10 @@ export function AdminAuthModal({
               </button>
               <button
                 type="submit"
-                className="h-9 rounded-lg bg-emerald-600 px-4 text-sm font-semibold text-white hover:bg-emerald-700"
+                disabled={isSubmitting}
+                className="h-9 rounded-lg bg-emerald-600 px-4 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
               >
-                Simpan Sandi Baru
+                {isSubmitting ? 'Menyimpan...' : 'Simpan Sandi Baru'}
               </button>
             </div>
           </form>

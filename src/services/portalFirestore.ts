@@ -136,6 +136,130 @@ export async function checkUserIsAdmin(user: User | null): Promise<boolean> {
   }
 }
 
+const PBKDF2_ITERATIONS = 100000;
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function hexToBytes(hex: string): Uint8Array<ArrayBuffer> {
+  const clean = hex.trim();
+  const buffer = new ArrayBuffer(clean.length / 2);
+  const out = new Uint8Array(buffer);
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+async function derivePasscodeHash(passcode: string, saltHex: string): Promise<string> {
+  if (!window.crypto?.subtle) {
+    throw new Error('Browser tidak mendukung enkripsi Web Crypto.');
+  }
+  const encoder = new TextEncoder();
+  const keyMaterial = await window.crypto.subtle.importKey(
+    'raw',
+    encoder.encode(passcode),
+    'PBKDF2',
+    false,
+    ['deriveBits'],
+  );
+  const derivedBits = await window.crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: hexToBytes(saltHex),
+      iterations: PBKDF2_ITERATIONS,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    256,
+  );
+  return bytesToHex(new Uint8Array(derivedBits));
+}
+
+function constantTimeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+export async function hasAdminPasscodeConfigured(): Promise<boolean> {
+  const path = 'adminConfig/security';
+  try {
+    const snap = await getDoc(doc(db, 'adminConfig', 'security'));
+    if (!snap.exists()) return false;
+    const data = snap.data();
+    return (
+      typeof data.salt === 'string' &&
+      data.salt.length >= 16 &&
+      typeof data.passwordHash === 'string' &&
+      data.passwordHash.length >= 32
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function setAdminPasscodeInFirestore(
+  uid: string,
+  passcode: string,
+): Promise<void> {
+  const path = 'adminConfig/security';
+  const saltBytes = new Uint8Array(16);
+  window.crypto.getRandomValues(saltBytes);
+  const salt = bytesToHex(saltBytes);
+  const passwordHash = await derivePasscodeHash(passcode, salt);
+  const ref = doc(db, 'adminConfig', 'security');
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        salt,
+        passwordHash,
+        algorithm: 'PBKDF2-SHA256',
+        iterations: PBKDF2_ITERATIONS,
+        updatedBy: uid,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        salt,
+        passwordHash,
+        algorithm: 'PBKDF2-SHA256',
+        iterations: PBKDF2_ITERATIONS,
+        updatedBy: uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function verifyAdminPasscodeInFirestore(
+  passcode: string,
+): Promise<boolean> {
+  const path = 'adminConfig/security';
+  try {
+    const snap = await getDoc(doc(db, 'adminConfig', 'security'));
+    if (!snap.exists()) return false;
+    const data = snap.data();
+    if (typeof data.salt !== 'string' || typeof data.passwordHash !== 'string') {
+      return false;
+    }
+    const candidateHash = await derivePasscodeHash(passcode, data.salt);
+    return constantTimeEqual(candidateHash, data.passwordHash);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
 export interface PortalSnapshotCallbacks {
   onRemoteState: (partial: {
     identity?: SchoolIdentity;

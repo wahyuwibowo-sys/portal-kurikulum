@@ -214,6 +214,60 @@
         }
       },
       "required": ["uid", "email", "role", "createdAt"]
+    },
+    "AdminSecurityConfig": {
+      "title": "AdminSecurityConfig",
+      "description": "Konfigurasi hash sandi admin terenkripsi yang hanya dapat diakses oleh admin terverifikasi.",
+      "type": "object",
+      "properties": {
+        "salt": {
+          "type": "string",
+          "description": "Salt acak hex untuk derivasi PBKDF2.",
+          "minLength": 16,
+          "maxLength": 128
+        },
+        "passwordHash": {
+          "type": "string",
+          "description": "Hash PBKDF2-SHA256 dari sandi admin.",
+          "minLength": 32,
+          "maxLength": 256
+        },
+        "algorithm": {
+          "type": "string",
+          "description": "Algoritma derivasi kunci.",
+          "enum": ["PBKDF2-SHA256"]
+        },
+        "iterations": {
+          "type": "integer",
+          "description": "Jumlah iterasi PBKDF2."
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "UID admin yang mengatur sandi.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp saat sandi pertama kali dibuat."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp saat sandi terakhir diubah."
+        }
+      },
+      "required": [
+        "salt",
+        "passwordHash",
+        "algorithm",
+        "iterations",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -232,6 +286,10 @@
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminUser" },
       "description": "Koleksi dokumen peran admin berbasis UID."
+    },
+    "/adminConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AdminSecurityConfig" },
+      "description": "Menyimpan hash sandi admin pada /adminConfig/security khusus untuk admin terverifikasi."
     }
   }
 }

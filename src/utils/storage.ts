@@ -3,46 +3,15 @@ import { CategoryItem, PortalApp, PortalState, SchoolIdentity, ThemeMode } from 
 
 export const PORTAL_STORAGE_KEY = 'portal_kurikulum_sekolah_v1';
 const THEME_STORAGE_KEY = 'portal_kurikulum_theme_v1';
-const ADMIN_PIN_STORAGE_KEY = 'portal_kurikulum_admin_pin_v1';
-const ADMIN_SESSION_STORAGE_KEY = 'portal_kurikulum_admin_active_v1';
-export const DEFAULT_ADMIN_PIN = '123456';
+const LEGACY_ADMIN_PIN_KEY = 'portal_kurikulum_admin_pin_v1';
+const LEGACY_ADMIN_SESSION_KEY = 'portal_kurikulum_admin_active_v1';
 
-export function loadAdminPin(): string {
+export function clearLegacyAdminStorage(): void {
   try {
-    const saved = window.localStorage.getItem(ADMIN_PIN_STORAGE_KEY);
-    if (saved && saved.trim().length >= 4) {
-      return saved.trim();
-    }
+    window.localStorage.removeItem(LEGACY_ADMIN_PIN_KEY);
+    window.localStorage.removeItem(LEGACY_ADMIN_SESSION_KEY);
   } catch {
-    // Ignore storage read failure
-  }
-  return DEFAULT_ADMIN_PIN;
-}
-
-export function saveAdminPin(pin: string): void {
-  try {
-    window.localStorage.setItem(ADMIN_PIN_STORAGE_KEY, pin.trim());
-  } catch {
-    // Ignore storage write failure
-  }
-}
-
-export function loadAdminSession(): boolean {
-  try {
-    return window.localStorage.getItem(ADMIN_SESSION_STORAGE_KEY) === 'true';
-  } catch {
-    return false;
-  }
-}
-
-export function saveAdminSession(isActive: boolean): void {
-  try {
-    window.localStorage.setItem(
-      ADMIN_SESSION_STORAGE_KEY,
-      isActive ? 'true' : 'false',
-    );
-  } catch {
-    // Ignore storage write failure
+    // Ignore storage cleanup failure
   }
 }
 
