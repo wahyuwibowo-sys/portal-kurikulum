@@ -29,7 +29,9 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return isVerifiedUser() && request.auth.token.email.lower() == 'wahyu.wibowo@smkn1sidayu.sch.id';
+      return isVerifiedUser()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'wahyu.wibowo@smkn1sidayu.sch.id';
     }
 
     function isAdmin() {

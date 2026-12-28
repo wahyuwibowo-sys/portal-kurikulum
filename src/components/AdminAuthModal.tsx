@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  Check,
+  Copy,
   ExternalLink,
   Eye,
   EyeOff,
@@ -13,6 +15,7 @@ import {
 import { User } from 'firebase/auth';
 import {
   hasAdminPasscodeConfigured,
+  reauthenticateAdminWithGoogle,
   setAdminPasscodeInFirestore,
   signInAdminWithGoogle,
   signOutFirebaseUser,
@@ -131,6 +134,8 @@ export function AdminAuthModal({
   const [checkingPasscode, setCheckingPasscode] = useState(false);
   const [passcodeCheckFailed, setPasscodeCheckFailed] = useState(false);
   const [hasPasscode, setHasPasscode] = useState<boolean | null>(null);
+  const [isResetMode, setIsResetMode] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
 
   const checkPasscodeStatus = useCallback(async () => {
     setCheckingPasscode(true);
@@ -158,6 +163,8 @@ export function AdminAuthModal({
     setError(null);
     setSuggestNewTab(false);
     setPasscodeCheckFailed(false);
+    setIsResetMode(false);
+    setLinkCopied(false);
     setIsSubmitting(false);
 
     const handleEsc = (e: KeyboardEvent) => {
@@ -227,6 +234,41 @@ export function AdminAuthModal({
     }
   };
 
+  const handleCopyPageUrl = async () => {
+    if (!currentPageUrl) return;
+    try {
+      await navigator.clipboard.writeText(currentPageUrl);
+      setLinkCopied(true);
+      window.setTimeout(() => setLinkCopied(false), 2400);
+    } catch {
+      setError('Tidak dapat menyalin otomatis. Silakan salin alamat dari bilah browser.');
+    }
+  };
+
+  const handleForgotPasscode = async () => {
+    if (!currentUser || !isCloudAdmin) return;
+    setError(null);
+    setSuggestNewTab(false);
+    setIsSubmitting(true);
+    try {
+      const reauthedUser = await reauthenticateAdminWithGoogle(currentUser);
+      if (reauthedUser.uid !== currentUser.uid || !reauthedUser.emailVerified) {
+        setError('Verifikasi ulang harus memakai akun Google Admin yang sama.');
+        return;
+      }
+      setPinInput('');
+      setNewPinInput('');
+      setConfirmPinInput('');
+      setIsResetMode(true);
+    } catch (err) {
+      const details = getGoogleAuthErrorDetails(err);
+      setError(details.message);
+      setSuggestNewTab(Boolean(details.suggestNewTab));
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   const handleFirstTimeSetupSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentUser || !isCloudAdmin) return;
@@ -246,10 +288,11 @@ export function AdminAuthModal({
     try {
       await setAdminPasscodeInFirestore(currentUser.uid, nextPasscode);
       setHasPasscode(true);
+      setIsResetMode(false);
       onLoginSuccess();
       onClose();
     } catch {
-      setError('Gagal menyimpan sandi admin ke Cloud Firestore.');
+      setError('Gagal menyimpan sandi admin ke Cloud Firestore. Pastikan akun Admin aktif dan koneksi stabil.');
     } finally {
       setIsSubmitting(false);
     }
@@ -355,8 +398,10 @@ export function AdminAuthModal({
             ? 'Akses Akun Ditolak'
             : mode === 'change-pin'
               ? 'Ubah Sandi Admin'
-              : isAuthorized && hasPasscode === false
-                ? 'Atur Sandi Admin'
+              : isAuthorized && (hasPasscode === false || isResetMode)
+                ? isResetMode
+                  ? 'Atur Ulang Sandi Admin'
+                  : 'Atur Sandi Admin'
                 : 'Masuk Mode Admin'}
         </h2>
         <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
@@ -366,9 +411,11 @@ export function AdminAuthModal({
               ? 'Akun Google yang aktif tidak memiliki izin sebagai Admin Kurikulum.'
               : mode === 'change-pin'
                 ? 'Perbarui kode sandi akses Admin Kurikulum yang tersimpan terenkripsi di Cloud Firestore.'
-                : hasPasscode === false
-                  ? 'Buat kode sandi rahasia Anda untuk mengunci & membuka Mode Admin pada perangkat ini.'
-                  : `Akun terverifikasi (${currentUser?.email}). Masukkan kode sandi admin untuk membuka akses pengelolaan.`}
+                : isResetMode
+                  ? 'Verifikasi ulang berhasil. Buat kode sandi admin baru Anda.'
+                  : hasPasscode === false
+                    ? 'Buat kode sandi rahasia Anda untuk mengunci & membuka Mode Admin pada perangkat ini.'
+                    : `Akun terverifikasi (${currentUser?.email}). Masukkan kode sandi admin untuk membuka akses pengelolaan.`}
         </p>
 
         {error && (
@@ -423,15 +470,29 @@ export function AdminAuthModal({
               <span>{isSubmitting ? 'Memeriksa Akun...' : 'Verifikasi Akun Google Admin'}</span>
             </button>
             {currentPageUrl && (
-              <a
-                href={currentPageUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
-              >
-                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Jika popup diblokir, buka di tab baru</span>
-              </a>
+              <div className="grid grid-cols-2 gap-2">
+                <a
+                  href={currentPageUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium whitespace-nowrap text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+                >
+                  <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>Buka Tab Baru</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={handleCopyPageUrl}
+                  className="flex h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium whitespace-nowrap text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+                >
+                  {linkCopied ? (
+                    <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  )}
+                  <span>{linkCopied ? 'Disalin' : 'Salin Tautan'}</span>
+                </button>
+              </div>
             )}
           </div>
         ) : isUnauthorizedSignedIn ? (
@@ -442,7 +503,7 @@ export function AdminAuthModal({
             >
               <p className="font-semibold">Akun: {currentUser.email}</p>
               <p className="mt-1 text-[11px] opacity-90">
-                Untuk mencegah akses tidak sah, Mode Admin tidak dapat dibuka dari akun lain.
+                Untuk mencegah akses tidak sah, Mode Admin hanya dapat dibuka dengan akun Google Admin Kurikulum sekolah (@smkn1sidayu.sch.id) yang terdaftar.
               </p>
             </div>
             <button
@@ -463,7 +524,7 @@ export function AdminAuthModal({
               <span>Keluar Akun</span>
             </button>
           </div>
-        ) : mode === 'login' && hasPasscode === false ? (
+        ) : mode === 'login' && (hasPasscode === false || isResetMode) ? (
           <form onSubmit={handleFirstTimeSetupSubmit} className="mt-4 space-y-3">
             <div>
               <label
@@ -561,21 +622,31 @@ export function AdminAuthModal({
                 </div>
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-1">
+              <div className="flex items-center justify-between gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={onClose}
-                  className="h-9 rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
                   disabled={isSubmitting}
-                  className="h-9 rounded-lg bg-emerald-600 px-4 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                  onClick={handleForgotPasscode}
+                  className="text-[11px] font-medium text-emerald-700 hover:underline disabled:opacity-60 dark:text-emerald-400"
                 >
-                  {isSubmitting ? 'Memverifikasi...' : 'Buka Akses Admin'}
+                  Lupa sandi? Atur ulang
                 </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="h-9 rounded-lg border border-slate-200 bg-white px-3.5 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSubmitting}
+                    className="h-9 rounded-lg bg-emerald-600 px-4 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                  >
+                    {isSubmitting ? 'Memverifikasi...' : 'Buka Admin'}
+                  </button>
+                </div>
               </div>
             </form>
 

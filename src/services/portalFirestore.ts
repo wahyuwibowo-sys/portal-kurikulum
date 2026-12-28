@@ -14,7 +14,12 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { User, signInWithPopup, signOut } from 'firebase/auth';
+import {
+  User,
+  reauthenticateWithPopup,
+  signInWithPopup,
+  signOut,
+} from 'firebase/auth';
 import {
   OperationType,
   auth,
@@ -113,6 +118,11 @@ function timestampToMs(value: unknown, fallback: number): number {
 
 export async function signInAdminWithGoogle(): Promise<User> {
   const result = await signInWithPopup(auth, googleProvider);
+  return result.user;
+}
+
+export async function reauthenticateAdminWithGoogle(user: User): Promise<User> {
+  const result = await reauthenticateWithPopup(user, googleProvider);
   return result.user;
 }
 
