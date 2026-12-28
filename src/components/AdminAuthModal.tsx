@@ -22,9 +22,12 @@ import {
   verifyAdminPasscodeInFirestore,
 } from '../services/portalFirestore';
 
+import firebaseConfig from '../../firebase-applet-config.json';
+
 interface AuthErrorFeedback {
   message: string;
   suggestNewTab?: boolean;
+  unauthorizedDomainHost?: string;
 }
 
 function getGoogleAuthErrorDetails(err: unknown): AuthErrorFeedback {
@@ -52,10 +55,11 @@ function getGoogleAuthErrorDetails(err: unknown): AuthErrorFeedback {
     };
   }
   if (identifier.includes('unauthorized-domain')) {
-    const host = typeof window !== 'undefined' ? window.location.hostname : 'domain ini';
+    const host = typeof window !== 'undefined' ? window.location.hostname : '';
+    const displayHost = host || 'domain ini';
     return {
-      message: `Domain "${host}" belum masuk daftar domain yang diizinkan di Firebase Authentication.`,
-      suggestNewTab: true,
+      message: `Domain "${displayHost}" belum masuk daftar domain yang diizinkan di Firebase Authentication.`,
+      unauthorizedDomainHost: host || undefined,
     };
   }
   if (identifier.includes('network-request-failed')) {
@@ -130,6 +134,8 @@ export function AdminAuthModal({
   const [showPin, setShowPin] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [suggestNewTab, setSuggestNewTab] = useState(false);
+  const [unauthorizedDomain, setUnauthorizedDomain] = useState<string | null>(null);
+  const [domainCopied, setDomainCopied] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [checkingPasscode, setCheckingPasscode] = useState(false);
   const [passcodeCheckFailed, setPasscodeCheckFailed] = useState(false);
@@ -142,6 +148,7 @@ export function AdminAuthModal({
     setPasscodeCheckFailed(false);
     setError(null);
     setSuggestNewTab(false);
+    setUnauthorizedDomain(null);
     try {
       const configured = await hasAdminPasscodeConfigured();
       setHasPasscode(configured);
@@ -162,6 +169,8 @@ export function AdminAuthModal({
     setShowPin(false);
     setError(null);
     setSuggestNewTab(false);
+    setUnauthorizedDomain(null);
+    setDomainCopied(false);
     setPasscodeCheckFailed(false);
     setIsResetMode(false);
     setLinkCopied(false);
@@ -187,10 +196,14 @@ export function AdminAuthModal({
   if (!isOpen) return null;
 
   const currentPageUrl = getSafeCurrentPageUrl();
+  const firebaseAuthSettingsUrl = firebaseConfig.projectId
+    ? `https://console.firebase.google.com/project/${encodeURIComponent(firebaseConfig.projectId)}/authentication/settings`
+    : null;
 
   const handleGoogleLogin = async () => {
     setError(null);
     setSuggestNewTab(false);
+    setUnauthorizedDomain(null);
     setIsSubmitting(true);
     try {
       await signInAdminWithGoogle();
@@ -198,6 +211,7 @@ export function AdminAuthModal({
       const details = getGoogleAuthErrorDetails(err);
       setError(details.message);
       setSuggestNewTab(Boolean(details.suggestNewTab));
+      setUnauthorizedDomain(details.unauthorizedDomainHost ?? null);
     } finally {
       setIsSubmitting(false);
     }
@@ -208,6 +222,7 @@ export function AdminAuthModal({
     // so browsers preserve the click gesture and don't block the popup window.
     setError(null);
     setSuggestNewTab(false);
+    setUnauthorizedDomain(null);
     setIsSubmitting(true);
     try {
       await signInAdminWithGoogle();
@@ -215,6 +230,7 @@ export function AdminAuthModal({
       const details = getGoogleAuthErrorDetails(err);
       setError(details.message);
       setSuggestNewTab(Boolean(details.suggestNewTab));
+      setUnauthorizedDomain(details.unauthorizedDomainHost ?? null);
     } finally {
       setIsSubmitting(false);
     }
@@ -223,6 +239,7 @@ export function AdminAuthModal({
   const handleSignOutGoogle = async () => {
     setError(null);
     setSuggestNewTab(false);
+    setUnauthorizedDomain(null);
     setIsSubmitting(true);
     try {
       await signOutFirebaseUser();
@@ -245,10 +262,22 @@ export function AdminAuthModal({
     }
   };
 
+  const handleCopyDomain = async () => {
+    if (!unauthorizedDomain) return;
+    try {
+      await navigator.clipboard.writeText(unauthorizedDomain);
+      setDomainCopied(true);
+      window.setTimeout(() => setDomainCopied(false), 2400);
+    } catch {
+      setError('Tidak dapat menyalin domain otomatis. Salin manual alamat di bilah browser.');
+    }
+  };
+
   const handleForgotPasscode = async () => {
     if (!currentUser || !isCloudAdmin) return;
     setError(null);
     setSuggestNewTab(false);
+    setUnauthorizedDomain(null);
     setIsSubmitting(true);
     try {
       const reauthedUser = await reauthenticateAdminWithGoogle(currentUser);
@@ -264,6 +293,7 @@ export function AdminAuthModal({
       const details = getGoogleAuthErrorDetails(err);
       setError(details.message);
       setSuggestNewTab(Boolean(details.suggestNewTab));
+      setUnauthorizedDomain(details.unauthorizedDomainHost ?? null);
     } finally {
       setIsSubmitting(false);
     }
@@ -421,9 +451,41 @@ export function AdminAuthModal({
         {error && (
           <div
             role="alert"
-            className="mt-4 space-y-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/50 dark:text-rose-300"
+            className="mt-4 space-y-2.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/50 dark:text-rose-300"
           >
             <p>{error}</p>
+            {unauthorizedDomain && (
+              <div className="space-y-2 border-t border-rose-200/80 pt-2 dark:border-rose-900/60">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleCopyDomain}
+                    className="inline-flex h-7 items-center gap-1.5 rounded-md border border-rose-300 bg-white px-2.5 text-[11px] font-semibold text-rose-800 transition-colors hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950 dark:text-rose-200 dark:hover:bg-rose-900/70"
+                  >
+                    {domainCopied ? (
+                      <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                    ) : (
+                      <Copy className="h-3 w-3" aria-hidden="true" />
+                    )}
+                    <span>{domainCopied ? 'Domain Disalin' : 'Salin Domain'}</span>
+                  </button>
+                  {firebaseAuthSettingsUrl && (
+                    <a
+                      href={firebaseAuthSettingsUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex h-7 items-center gap-1.5 font-semibold text-rose-800 underline underline-offset-2 hover:text-rose-950 dark:text-rose-200 dark:hover:text-white"
+                    >
+                      <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span>Pengaturan Authorized Domains</span>
+                    </a>
+                  )}
+                </div>
+                <p className="text-[11px] leading-relaxed text-rose-700/90 dark:text-rose-300/90">
+                  Tambahkan domain tersebut di Firebase Console → Authentication → Settings → Authorized domains. Jika proyek Firebase ini dikelola otomatis (Starter Tier) dan tidak bisa diubah, gunakan tautan resmi aplikasi dari AI Studio atau hubungkan proyek Firebase Spark (gratis) milik Anda sendiri.
+                </p>
+              </div>
+            )}
             {suggestNewTab && currentPageUrl && (
               <a
                 href={currentPageUrl}
