@@ -136,8 +136,8 @@ export function AppFormModal({
     setErrorMessage(null);
     try {
       const base64 = await fileToCompressedBase64(file);
-      if (base64.length > 390000) {
-        setErrorMessage('Ukuran gambar setelah kompresi masih terlalu besar. Pilih gambar yang lebih ringkas atau gunakan URL gambar.');
+      if (base64.length > 180000) {
+        setErrorMessage('Ukuran gambar setelah kompresi masih terlalu besar untuk kuota gratis Firebase. Pilih gambar lebih ringkas atau gunakan tautan URL gambar.');
         return;
       }
       setThumbnail(base64);

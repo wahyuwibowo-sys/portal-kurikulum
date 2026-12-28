@@ -178,6 +178,9 @@ export function extractDomain(url: string): string {
 
 export async function fileToCompressedBase64(file: File): Promise<string> {
   if (file.type === 'image/svg+xml') {
+    if (file.size > 64 * 1024) {
+      throw new Error('Ukuran berkas SVG maksimal 64 KB agar hemat kuota Firebase.');
+    }
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => {
@@ -203,14 +206,13 @@ export async function fileToCompressedBase64(file: File): Promise<string> {
 
       const img = new Image();
       img.onload = () => {
-        const maxWidth = 480;
-        const maxHeight = 360;
+        const maxSize = 320;
         let { width, height } = img;
 
-        if (width > maxWidth || height > maxHeight) {
-          const ratio = Math.min(maxWidth / width, maxHeight / height);
-          width = Math.round(width * ratio);
-          height = Math.round(height * ratio);
+        if (width > maxSize || height > maxSize) {
+          const ratio = Math.min(maxSize / width, maxSize / height);
+          width = Math.max(1, Math.round(width * ratio));
+          height = Math.max(1, Math.round(height * ratio));
         }
 
         const canvas = document.createElement('canvas');
@@ -218,12 +220,16 @@ export async function fileToCompressedBase64(file: File): Promise<string> {
         canvas.height = height;
         const ctx = canvas.getContext('2d');
         if (!ctx) {
-          resolve(dataUrl);
+          reject(new Error('Browser tidak dapat memproses gambar ini.'));
           return;
         }
         ctx.drawImage(img, 0, 0, width, height);
-        const outputType = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
-        resolve(canvas.toDataURL(outputType, 0.76));
+        const webpData = canvas.toDataURL('image/webp', 0.72);
+        if (webpData.startsWith('data:image/webp')) {
+          resolve(webpData);
+          return;
+        }
+        resolve(canvas.toDataURL('image/jpeg', 0.74));
       };
       img.onerror = () => reject(new Error('Berkas tidak dapat dimuat sebagai gambar.'));
       img.src = dataUrl;

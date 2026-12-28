@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
+  ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
   LogOut,
+  RefreshCw,
   ShieldAlert,
   ShieldCheck,
   X,
@@ -16,6 +18,86 @@ import {
   signOutFirebaseUser,
   verifyAdminPasscodeInFirestore,
 } from '../services/portalFirestore';
+
+interface AuthErrorFeedback {
+  message: string;
+  suggestNewTab?: boolean;
+}
+
+function getGoogleAuthErrorDetails(err: unknown): AuthErrorFeedback {
+  const code =
+    err && typeof err === 'object' && 'code' in err && typeof err.code === 'string'
+      ? err.code
+      : '';
+  const rawMessage = err instanceof Error ? err.message : String(err);
+  const identifier = code || rawMessage;
+
+  if (identifier.includes('popup-closed-by-user')) {
+    return {
+      message: 'Jendela login Google ditutup sebelum proses selesai. Klik tombol di bawah untuk mencoba lagi.',
+    };
+  }
+  if (identifier.includes('cancelled-popup-request')) {
+    return {
+      message: 'Permintaan login sebelumnya dibatalkan. Klik tombol verifikasi sekali lagi.',
+    };
+  }
+  if (identifier.includes('popup-blocked')) {
+    return {
+      message: 'Popup login diblokir oleh browser. Izinkan popup atau buka aplikasi di tab baru.',
+      suggestNewTab: true,
+    };
+  }
+  if (identifier.includes('unauthorized-domain')) {
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'domain ini';
+    return {
+      message: `Domain "${host}" belum masuk daftar domain yang diizinkan di Firebase Authentication.`,
+      suggestNewTab: true,
+    };
+  }
+  if (identifier.includes('network-request-failed')) {
+    return {
+      message: 'Koneksi internet terputus saat menghubungi layanan login Google. Periksa jaringan lalu coba kembali.',
+    };
+  }
+  if (identifier.includes('operation-not-allowed')) {
+    return {
+      message: 'Metode login Google belum aktif pada proyek Firebase ini.',
+    };
+  }
+  if (identifier.includes('web-storage-unsupported')) {
+    return {
+      message: 'Browser memblokir penyimpanan sesi (cookie pihak ketiga). Buka aplikasi di tab baru lalu coba lagi.',
+      suggestNewTab: true,
+    };
+  }
+  if (identifier.includes('internal-error')) {
+    return {
+      message: 'Layanan login Google mengalami kendala di dalam pratinjau/iframe. Coba buka aplikasi di tab baru.',
+      suggestNewTab: true,
+    };
+  }
+
+  return {
+    message: code
+      ? `Verifikasi akun Google gagal (${code}). Coba buka di tab baru atau periksa koneksi Anda.`
+      : 'Verifikasi akun Google gagal. Coba buka aplikasi di tab baru atau coba kembali.',
+    suggestNewTab: true,
+  };
+}
+
+function getSafeCurrentPageUrl(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const parsed = new URL(window.location.href);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 interface AdminAuthModalProps {
   isOpen: boolean;
@@ -44,9 +126,27 @@ export function AdminAuthModal({
   const [confirmPinInput, setConfirmPinInput] = useState('');
   const [showPin, setShowPin] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [suggestNewTab, setSuggestNewTab] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [checkingPasscode, setCheckingPasscode] = useState(false);
+  const [passcodeCheckFailed, setPasscodeCheckFailed] = useState(false);
   const [hasPasscode, setHasPasscode] = useState<boolean | null>(null);
+
+  const checkPasscodeStatus = useCallback(async () => {
+    setCheckingPasscode(true);
+    setPasscodeCheckFailed(false);
+    setError(null);
+    setSuggestNewTab(false);
+    try {
+      const configured = await hasAdminPasscodeConfigured();
+      setHasPasscode(configured);
+    } catch {
+      setPasscodeCheckFailed(true);
+      setError('Gagal memeriksa konfigurasi kode admin di Cloud Firestore. Periksa koneksi internet Anda.');
+    } finally {
+      setCheckingPasscode(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -56,6 +156,8 @@ export function AdminAuthModal({
     setConfirmPinInput('');
     setShowPin(false);
     setError(null);
+    setSuggestNewTab(false);
+    setPasscodeCheckFailed(false);
     setIsSubmitting(false);
 
     const handleEsc = (e: KeyboardEvent) => {
@@ -69,66 +171,43 @@ export function AdminAuthModal({
     if (!isOpen || !isCloudAdmin || !currentUser) {
       setHasPasscode(null);
       setCheckingPasscode(false);
+      setPasscodeCheckFailed(false);
       return;
     }
-
-    let cancelled = false;
-    setCheckingPasscode(true);
-    setError(null);
-    void hasAdminPasscodeConfigured()
-      .then((configured) => {
-        if (!cancelled) {
-          setHasPasscode(configured);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setError('Gagal memeriksa konfigurasi sandi admin di Cloud Firestore.');
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setCheckingPasscode(false);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [isOpen, isCloudAdmin, currentUser]);
+    void checkPasscodeStatus();
+  }, [isOpen, isCloudAdmin, currentUser, checkPasscodeStatus]);
 
   if (!isOpen) return null;
 
+  const currentPageUrl = getSafeCurrentPageUrl();
+
   const handleGoogleLogin = async () => {
     setError(null);
+    setSuggestNewTab(false);
     setIsSubmitting(true);
     try {
       await signInAdminWithGoogle();
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (message.includes('popup-closed-by-user')) {
-        setError('Jendela login Google ditutup sebelum proses selesai.');
-      } else if (message.includes('popup-blocked')) {
-        setError('Popup login diblokir oleh browser. Izinkan popup untuk situs ini lalu coba lagi.');
-      } else {
-        setError('Gagal masuk dengan akun Google. Silakan coba kembali.');
-      }
+      const details = getGoogleAuthErrorDetails(err);
+      setError(details.message);
+      setSuggestNewTab(Boolean(details.suggestNewTab));
     } finally {
       setIsSubmitting(false);
     }
   };
 
   const handleSwitchAccount = async () => {
+    // Call signInWithPopup directly (prompt: 'select_account') without awaiting signOut first
+    // so browsers preserve the click gesture and don't block the popup window.
     setError(null);
+    setSuggestNewTab(false);
     setIsSubmitting(true);
     try {
-      await signOutFirebaseUser();
       await signInAdminWithGoogle();
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (!message.includes('popup-closed-by-user')) {
-        setError('Gagal mengganti akun Google. Silakan coba kembali.');
-      }
+      const details = getGoogleAuthErrorDetails(err);
+      setError(details.message);
+      setSuggestNewTab(Boolean(details.suggestNewTab));
     } finally {
       setIsSubmitting(false);
     }
@@ -136,6 +215,7 @@ export function AdminAuthModal({
 
   const handleSignOutGoogle = async () => {
     setError(null);
+    setSuggestNewTab(false);
     setIsSubmitting(true);
     try {
       await signOutFirebaseUser();
@@ -281,28 +361,50 @@ export function AdminAuthModal({
         </h2>
         <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
           {!currentUser
-            ? 'Mode Admin hanya dapat dibuka oleh akun Google Admin Kurikulum yang terdaftar.'
+            ? 'Untuk menjaga keamanan database Firebase gratis Anda dari perubahan pihak luar, verifikasi akun Google Admin dilakukan sekali per perangkat. Setelah itu, membuka kunci cukup memakai kode admin.'
             : isUnauthorizedSignedIn
               ? 'Akun Google yang aktif tidak memiliki izin sebagai Admin Kurikulum.'
               : mode === 'change-pin'
-                ? 'Perbarui sandi akses Admin Kurikulum yang tersimpan aman di Cloud Firestore.'
+                ? 'Perbarui kode sandi akses Admin Kurikulum yang tersimpan terenkripsi di Cloud Firestore.'
                 : hasPasscode === false
-                  ? 'Buat sandi rahasia Anda untuk mengunci & membuka Mode Admin pada akun ini.'
-                  : `Akun terverifikasi (${currentUser?.email}). Masukkan sandi admin untuk membuka akses pengelolaan.`}
+                  ? 'Buat kode sandi rahasia Anda untuk mengunci & membuka Mode Admin pada perangkat ini.'
+                  : `Akun terverifikasi (${currentUser?.email}). Masukkan kode sandi admin untuk membuka akses pengelolaan.`}
         </p>
 
         {error && (
           <div
             role="alert"
-            className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/50 dark:text-rose-300"
+            className="mt-4 space-y-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/50 dark:text-rose-300"
           >
-            {error}
+            <p>{error}</p>
+            {suggestNewTab && currentPageUrl && (
+              <a
+                href={currentPageUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 font-semibold text-rose-800 underline underline-offset-2 hover:text-rose-950 dark:text-rose-200 dark:hover:text-white"
+              >
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Buka aplikasi di tab baru</span>
+              </a>
+            )}
           </div>
         )}
 
         {authChecking || (isAuthorized && checkingPasscode) ? (
           <div className="mt-5 py-4 text-center text-xs text-slate-500 dark:text-slate-400">
             Memeriksa otorisasi akun admin...
+          </div>
+        ) : isAuthorized && passcodeCheckFailed ? (
+          <div className="mt-4 space-y-2.5">
+            <button
+              type="button"
+              onClick={() => void checkPasscodeStatus()}
+              className="flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-emerald-700"
+            >
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+              <span>Coba Periksa Lagi</span>
+            </button>
           </div>
         ) : !currentUser ? (
           <div className="mt-5 space-y-2.5">
@@ -320,6 +422,17 @@ export function AdminAuthModal({
               </svg>
               <span>{isSubmitting ? 'Memeriksa Akun...' : 'Verifikasi Akun Google Admin'}</span>
             </button>
+            {currentPageUrl && (
+              <a
+                href={currentPageUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Jika popup diblokir, buka di tab baru</span>
+              </a>
+            )}
           </div>
         ) : isUnauthorizedSignedIn ? (
           <div className="mt-4 space-y-3">

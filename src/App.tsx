@@ -209,7 +209,8 @@ export default function App() {
       if (isQuotaExceededError(err)) {
         setNotice('Kuota harian Firestore tercapai. Silakan coba kembali besok.');
       } else {
-        setFatalError(err instanceof Error ? err : new Error(String(err)));
+        console.error('Seed portal gagal:', err);
+        setNotice('Sinkronisasi data awal ke Firestore belum selesai. Coba muat ulang halaman.');
       }
     });
   }, [isCloudAdmin, authUser, isRemoteSeeded]);
